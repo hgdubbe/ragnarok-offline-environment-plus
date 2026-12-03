@@ -1,0 +1,49 @@
+<!doctype html><meta charset="utf-8"><div id="host" style="width:440px;height:390px"></div><pre id="result">pending</pre>
+<script type="module">
+import init from '../client/index.js';
+const check=(v,msg)=>{if(!v)throw Error(msg)};
+const data=new Map([['weather:weather',{rain_splash_size:240,thunder:17}]]), cleanups=[];
+const api={preferences:{get:(k,d)=>data.has(k)?data.get(k):d,set:(k,v)=>data.set(k,structuredClone(v))},
+    graphics:{hook(){},registerPass(){}},cleanup:f=>cleanups.push(f),ui:{window:()=>({body:host}),menuButton(){}}};
+try {
+    init({},api);
+    const tabs=[...host.querySelectorAll('[aria-label="Environment topics"] [role=tab]')];
+    check(tabs.map(t=>t.textContent).join('|')==='Rain & puddles|Sky & storms|Grass & terrain|Water|Wildlife|Sound','six topic tabs');
+    const panel=t=>document.getElementById(t.getAttribute('aria-controls'));
+    function active(i){tabs.forEach((t,n)=>check(t.tabIndex===(i===n?0:-1) && t.getAttribute('aria-selected')===String(i===n) && panel(t).hidden===(i!==n) && panel(t).getAttribute('aria-labelledby')===t.id,'tab relationships'))}
+    function key(i,k,next){tabs[i].dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true}));active(next);check(document.activeElement===tabs[next],'focus')}
+    active(0);key(0,'ArrowLeft',5);key(5,'ArrowRight',0);key(0,'End',5);key(5,'Home',0);
+    const rain=panel(tabs[0]),splash=rain.querySelector('#weather-rain_splash_size');
+    check(splash.value==='240' && splash.max==='240','boosted splash');
+    const preview=rain.querySelector('select');preview.selectedIndex=1;preview.dispatchEvent(new Event('change'));
+    const reset=p=>[...p.querySelectorAll('button')].find(b=>/reset/i.test(b.textContent)).click();
+    reset(rain);check(splash.value==='100' && !preview.value && data.get('weather:weather').thunder===17,'rain reset isolation');
+    check(!('preview' in data.get('weather:weather')),'preview not persisted');
+    const counts=[7,14,3,9,7,3];
+    for (const [i,t] of tabs.entries()) {
+        t.click();active(i);
+        check(panel(t).querySelectorAll('input,select').length===counts[i],'control count: '+t.textContent);
+    }
+    function change(id,value) {
+        const input=document.getElementById(id);input.value=value;
+        input.dispatchEvent(new Event('input'));input.dispatchEvent(new Event('change'));
+    }
+    const water=panel(tabs[3]), grass=panel(tabs[2]), sound=panel(tabs[5]);
+    change('details-plus-reflection',13);change('details-plus-grass_density',11);
+    change('details-plus-grass-style','wild');change('rubble-density',398);
+    reset(water);check(data.get('details:effects').values.grass_density===11 && data.get('details:effects').values.reflection===80,'water reset isolation');
+    change('details-plus-reflection',12);reset(grass);
+    check(data.get('details:effects').values.reflection===12 && data.get('details:effects').values.grass_density===50 && data.get('details:grass_style')==='clean' && data.get('details:density').value===65,'terrain reset isolation');
+    change('weather-rain_splash_size',240);change('weather-density',23);reset(sound);
+    check(data.get('weather:weather').rain_splash_size===240 && data.get('weather:weather').density===23 && data.get('weather:weather').thunder===58,'sound reset isolation');
+    preview.selectedIndex=1;preview.dispatchEvent(new Event('change'));reset(panel(tabs[1]));
+    check(preview.selectedIndex===1 && data.get('weather:weather').density===65 && data.get('weather:weather').rain_splash_size===240,'sky reset isolation');
+    change('critters-frequency',9);reset(panel(tabs[4]));
+    check(!Object.keys(data.get('wildlife:density')).length && data.get('weather:weather').rain_splash_size===240,'wildlife reset isolation');
+    change('weather-thunder',0);sound.querySelector('#weather-test-thunder').click();
+    check(sound.querySelector('#weather-audio-status').textContent.includes('Raise Thunder volume'),'thunder test feedback');
+    cleanups.splice(0).reverse().forEach(f=>f());init({},api);
+    check(host.querySelector('[aria-label="Environment topics"] [aria-selected=true]').textContent==='Sound','remembered topic');
+    result.textContent='PASS';
+} catch(e){result.textContent=e.stack;}
+</script>

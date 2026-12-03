@@ -1,0 +1,8 @@
+{
+  "name": "eG-Environment-plus",
+  "version": "1.0.0",
+  "description": "Regional weather, wildlife, painted grass, rubble and enhanced water.",
+  "author": "Local",
+  "default": "off",
+  "requires": { "app": ">=1.8.5", "era": "any" }
+}

@@ -1,0 +1,111 @@
+<!doctype html><meta charset="utf-8"><canvas width="8" height="1"></canvas><pre id="result">pending</pre>
+<script type="module">
+import {blizzardForce} from '../client/weather/blizzard.js';
+import {weatherAudio} from '../client/weather/audio.js';
+import {precipitation} from '../client/weather/precipitation.js';
+import {FRAGMENT} from '../client/weather/index.js';
+try {
+ const gl=document.querySelector('canvas').getContext('webgl2',{antialias:false});
+ const p=gl.createProgram();
+ function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,'#version 300 es\n'+src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(p,s);}
+ shader(gl.VERTEX_SHADER,'out vec2 vUv;void main(){vUv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(2.*vUv-1.,0.,1.);}');
+ shader(gl.FRAGMENT_SHADER,'precision highp float;in vec2 vUv;out vec4 fragColor;uniform sampler2D uTexture,uDepth;uniform bool uHasDepth;uniform float uNear,uFar;uniform vec2 uResolution;float linearDepth(vec2 uv){return texture(uDepth,uv).r*255.;}\n'+FRAGMENT);
+ gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));gl.useProgram(p);
+ const loc=n=>gl.getUniformLocation(p,n);
+ function tex(unit,name,red){gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,8,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(red.flatMap(x=>[x,x,x,255])));gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.uniform1i(loc(name),unit);}
+ tex(0,'uTexture',[30,210,30,210,30,210,30,210]);tex(1,'uDepth',[62,62,70,70,78,78,180,180]);
+ gl.uniform4f(loc('uProjection'),1,1,0,0);gl.uniform1f(loc('uFar'),250);gl.uniform1i(loc('uHasDepth'),1);
+ function contrast(force){gl.uniform3f(loc('uBlizzard'),force,64,0);gl.drawArrays(gl.TRIANGLES,0,3);const out=new Uint8Array(32);gl.readPixels(0,0,8,1,gl.RGBA,gl.UNSIGNED_BYTE,out);return [0,8,16,24].map(i=>out[i+4]-out[i]);}
+ const forces=Array.from({length:201},(_,i)=>blizzardForce(.97,2.5,i*.05));
+ const low=Math.min(...forces), high=Math.max(...forces);
+ if(blizzardForce(.23,2.5,5)!==0 || blizzardForce(0,0,5)!==0 || high<.98 || low>.2)throw Error('wrong gust envelope');
+ const lull=contrast(low),peak=contrast(high);if(peak[3]>lull[3]-55)throw Error('distant gust absent: '+[lull,peak]);
+ if([...peak.slice(0,3),...lull.slice(0,3)].some(c=>c<173))throw Error('lost local contrast');
+ gl.uniform1i(loc('uHasDepth'),0);if(contrast(1).some(c=>c!==180))throw Error('depthless whiteout');
+ // Draw the shipped particle pass over a matched high-contrast checker at player depth.
+ const canvas=gl.canvas; canvas.width=320;canvas.height=180;gl.viewport(0,0,320,180);
+ const createProgram=(v,f)=>{const prog=gl.createProgram();for(const [type,src] of [[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(prog,s);}gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));return prog;};
+ const board=createProgram('#version 300 es\nout vec2 uv;void main(){uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(uv*2.-1.,0.,1.);}', '#version 300 es\nprecision highp float;out vec4 c;void main(){float v=mod(floor(gl_FragCoord.x/8.)+floor(gl_FragCoord.y/8.),2.);c=vec4(vec3(.12+.7*v),1.);gl_FragDepth=.9884;}');
+ const particles=precipitation(),ctx={gl,createProgram,player:[0,0],modelView:[1,0,0,0,0,-.8,-.6,0,0,.6,-.8,0,0,0,-64,1],projection:[1,0,0,0,0,1.78,0,0,0,0,-1.008,-1,0,0,-2.008,0]};
+ function grains(gust,time){gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);gl.useProgram(board);gl.drawArrays(gl.TRIANGLES,0,3);
+ particles.draw(ctx,{snow:2.5,rain:0,dust:0,wind:.94,gust},time,0);
+ const pixels=new Uint8Array(320*180*4);gl.readPixels(0,0,320,180,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+ let changed=0,brightestDark=0;for(let y=42;y<138;y++)for(let x=72;x<248;x++)if(((x>>3)+(y>>3))%2===0){const v=pixels[4*(320*y+x)];if(v>33)changed++;brightestDark=Math.max(v,brightestDark);}
+ if(changed===0 || brightestDark<180)throw Error('missing foreground snow: '+[changed,brightestDark]);return brightestDark;}
+ const grainsLow=grains(low,0),grainsHigh=grains(high,forces.indexOf(high)*.05);
+ // Trace adjacent dark/light pairs along both figures and the footing under each boot.
+ const figures=createProgram('#version 300 es\nvoid main(){vec2 uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(uv*2.-1.,0.,1.);}',`#version 300 es
+ precision highp float;out vec4 c;void main(){vec2 p=gl_FragCoord.xy;
+ float x=p.x-(p.x<180.?160.:204.);bool body=abs(x)<6. && p.y>=77. && p.y<97.;
+ bool head=length(vec2(x,p.y-100.))<5.;bool boot=abs(abs(x)-4.)<2. && p.y>=70. && p.y<77.;
+ c=vec4(vec3(body||head||boot?.12:.82),1.);gl_FragDepth=p.x<180.?.9884:.9898;}`);
+ const traces=[255,255,255];
+ for(let t=0;t<8;t++){
+   gl.clear(gl.DEPTH_BUFFER_BIT);gl.useProgram(figures);gl.drawArrays(gl.TRIANGLES,0,3);
+   particles.draw(ctx,{snow:2.5,rain:0,dust:0,wind:.94,gust:1},t*.37,0);
+   const pix=new Uint8Array(320*180*4);gl.readPixels(0,0,320,180,gl.RGBA,gl.UNSIGNED_BYTE,pix);
+   const red=(x,y)=>pix[4*(320*y+x)];
+   for(const [j,x] of [160,204].entries()){
+     // Passing flakes may cross an edge; the figure should remain distinguishable overall.
+     const edges=[];for(let y=77;y<97;y++)edges.push(red(x+6,y)-red(x+5,y),red(x-7,y)-red(x-6,y));
+     traces[j]=Math.min(traces[j],edges.sort((a,b)=>a-b)[20]);
+     const boots=[-5,-4,3,4].map(dx=>red(x+dx,69)-red(x+dx,70)).sort((a,b)=>a-b);
+     traces[2]=Math.min(traces[2],boots[2]);
+   }
+ }
+ // Diagnostic only: at boosted density, foreground flakes may cover a sprite.
+ // The atmosphere-only contrast check above still guards against a global whiteout.
+ // Same camera relative to local terrain, first at the map datum, then on a ridge.
+ canvas.width=960;canvas.height=540;gl.viewport(0,0,960,540);
+ // Isolate the center tile on the first layer without changing its shipped geometry or shading.
+ const single=precipitation();
+ const isolate=id=>({...ctx,createProgram:(v,f)=>createProgram(v.replace('void main()', 'void drawParticle()')+
+   `\nvoid main(){drawParticle(); if(gl_InstanceID!=${id})gl_Position=vec4(2.,2.,2.,1.);}`,f)});
+ const isolated=isolate(684);
+ gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ single.draw(isolated,{snow:.97,rain:0,dust:0,wind:.94,gust:0},1.5,0);
+ const sample=new Uint8Array(960*540*4);gl.readPixels(0,0,960,540,gl.RGBA,gl.UNSIGNED_BYTE,sample);
+ let left=960,right=-1,bottom=540,top=-1,ink=0;
+ for(let i=0;i<960*540;i++)if(sample[i*4]>=8){const x=i%960,y=Math.floor(i/960);
+   left=Math.min(left,x);right=Math.max(right,x);bottom=Math.min(bottom,y);top=Math.max(top,y);ink++;}
+ const glyph=[right-left+1,top-bottom+1,ink];
+ if(!sample.some((v,i)=>i%4===0&&v>=180))throw Error('player-centered flake has no filled core');
+ if(glyph[0]<6 || glyph[1]<6 || ink<16)throw Error('isolated flake width,height,pixels: '+glyph);
+ // Move the camera, not the particle, to sample a tuft outside the local figure region.
+ // Black/white backing difference measures source alpha independently of its tint.
+ function probe(depth){
+   const view=ctx.modelView.slice();view[14]=-depth;
+   const fieldParticle=precipitation();
+   const fieldCtx={...isolate(692),modelView:view};
+   const frames=[0,1].map(bg=>{gl.clearColor(bg,bg,bg,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+     fieldParticle.draw(fieldCtx,{snow:.97,rain:0,dust:0,wind:.94,gust:0},1.5,0);
+     const out=new Uint8Array(sample.length);gl.readPixels(0,0,960,540,gl.RGBA,gl.UNSIGNED_BYTE,out);return out;});
+   let area=0,core=0,peak=0,bright=0;
+   for(let i=0;i<sample.length;i+=4){const a=255-frames[1][i]+frames[0][i];peak=Math.max(a,peak);
+     if(a>8)area++;if(a>=200){core++;bright=Math.max(bright,frames[0][i]);}}
+   fieldParticle.free(gl);return {area,core,peak,bright};
+ }
+ const near=probe(40),far=probe(125);single.free(gl);
+ const tufts=JSON.stringify({near,far});
+ if(near.core<16 || near.core<.45*near.area || near.bright<180 || far.area<1 || near.area<4*far.area)throw Error('tuft cores/scale '+tufts);
+ function visibleSnow(height,gust){
+   ctx.player=[301,244,height];const view=ctx.modelView;
+   view[12]=-301;view[13]=-.8*height-.6*244;view[14]=-64-.6*height+.8*244;
+   gl.enable(gl.DEPTH_TEST);gl.clear(gl.DEPTH_BUFFER_BIT);gl.useProgram(board);gl.drawArrays(gl.TRIANGLES,0,3);
+   particles.draw(ctx,{snow:.97,rain:0,dust:0,wind:.94,gust},5,0);
+   const data=new Uint8Array(960*540*4);gl.readPixels(0,0,960,540,gl.RGBA,gl.UNSIGNED_BYTE,data);
+   let field=0,local=0;for(let y=0;y<540;y++)for(let x=0;x<960;x++){
+     if(((x>>3)+(y>>3))%2 || data[4*(y*960+x)]<62)continue;
+     if(Math.abs(x-480)<140 && Math.abs(y-270)<75)local++;else field++;
+   }return {field,local};
+ }
+ const flat=visibleSnow(0,1),ridge=visibleSnow(48,1),calm=visibleSnow(0,0);
+ const evidence=JSON.stringify({flat,ridge,calm});
+ if(ridge.field<.95*flat.field || flat.field<1.1*calm.field || flat.local<1100)throw Error('storm particle coverage '+evidence);
+ particles.free(gl);
+ // Offline render the real looping noise/filter/gain graph after gesture unlock.
+ async function rms(force){let ac,unlock;const audio=weatherAudio({addEventListener(_,fn){unlock=fn;}},class {constructor(){ac=new OfflineAudioContext(1,22050,22050);Object.defineProperty(ac,'state',{get:()=>'running'});return ac;}});await unlock();audio.wind(force,.55);const data=(await ac.startRendering()).getChannelData(0);return Math.sqrt(data.slice(11025).reduce((s,v)=>s+v*v,0)/11025);}
+ const quiet=await rms(low),loud=await rms(high);if(!(loud>quiet*2 && quiet>0 && await rms(0)===0))throw Error('wind envelope: '+[quiet,loud]);
+ if(gl.getError()!==gl.NO_ERROR)throw Error('WebGL error');result.textContent=`PASS isolated flake width,height,pixels: ${glyph}; tuft ${tufts}; trace minima ${traces}; contrast player/enemy/footing/far: lull ${lull}; peak ${peak}; particles worst dark pixel ${grainsLow}/${grainsHigh}; storm particle coverage ${evidence}; wind RMS ${quiet.toFixed(4)}/${loud.toFixed(4)}`;
+} catch(e){result.textContent='FAIL '+e;}
+</script>

@@ -1,0 +1,39 @@
+<!doctype html><meta charset="utf-8"><canvas width="4" height="1"></canvas><pre id="result">pending</pre>
+<script type="module">
+import {POOL_FRAGMENT} from '../client/weather/rain-pools.js';
+try {
+ const gl=document.querySelector('canvas').getContext('webgl2',{antialias:false});
+ const p=gl.createProgram();
+ function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,'#version 300 es\n'+src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(p,s);}
+ shader(gl.VERTEX_SHADER,'out vec2 vUv;void main(){vUv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(2.*vUv-1.,0.,1.);}');
+ shader(gl.FRAGMENT_SHADER,'precision highp float;in vec2 vUv;out vec4 fragColor;uniform sampler2D uTexture;uniform bool uHasDepth;uniform float uTime;\n'+POOL_FRAGMENT);
+ gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));gl.useProgram(p);
+ const loc=n=>gl.getUniformLocation(p,n), base=[110,65,30], tint=[.67,.77,.85].map(x=>255*x);
+ const mix=(a,b,t)=>a.map((v,i)=>Math.round(v*(1-t)+b[i]*t));
+ const rain=mix(base,tint,.64), rgba=rgb=>[...rgb,255];
+ function tex(unit,name,pixels){gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,4,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(pixels.flat()));gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.uniform1i(loc(name),unit);}
+ tex(1,'uPoolSceneDepth',Array(4).fill(rgba([128,128,128])));gl.uniform1i(loc('uPoolFloor'),1);
+ tex(7,'uPoolTerrain',[255,255,255,0].map(g=>[255,g,255,255]));
+ gl.uniform1i(loc('uHasDepth'),1);gl.uniform1f(loc('uPoolAmount'),1);gl.uniform1f(loc('uPoolOpacity'),1);gl.uniform2f(loc('uPoolMapSize'),4,1);
+ gl.uniformMatrix4fv(loc('uPoolClipToWorld'),false,[2,0,0,0,0,0,0,0,0,0,0,0,2,0,.5,1]);
+ function render(colors){tex(0,'uTexture',colors.map(rgba));gl.drawArrays(gl.TRIANGLES,0,3);const out=new Uint8Array(16);gl.readPixels(0,0,4,1,gl.RGBA,gl.UNSIGNED_BYTE,out);return Array.from({length:4},(_,i)=>Array.from(out.slice(i*4,i*4+3)));}
+ const baseline=render(Array(4).fill(base));
+ const {poolRainComposite}=await import('../client/weather/pool-rain-composite.js');
+ const capture=poolRainComposite();
+ // Model the engine's texture-backed scene target, then switch to a separate
+ // postprocess output before sampling. The capture code must not change targets.
+ const scene=gl.createFramebuffer(),color=gl.createTexture();
+ gl.bindTexture(gl.TEXTURE_2D,color);gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,4,1);
+ gl.bindFramebuffer(gl.FRAMEBUFFER,scene);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,color,0);
+ const paint=(x,width,c)=>{gl.enable(gl.SCISSOR_TEST);gl.scissor(x,0,width,1);gl.clearColor(...c.map(v=>v/255),1);gl.clear(gl.COLOR_BUFFER_BIT);gl.disable(gl.SCISSOR_TEST);};
+ paint(0,4,base);capture?.before(gl);paint(1,1,rain);paint(3,1,rain);capture.after(gl);
+ if(gl.getParameter(gl.READ_FRAMEBUFFER_BINDING)!==scene || gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING)!==scene || gl.getParameter(gl.TEXTURE_BINDING_2D)!==color)throw Error('capture changed scene bindings');
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);capture.uniforms(gl);
+ const actual=render([base,rain,base,rain]);
+ function close(label,a,b,tol){if(a.some((v,i)=>Math.abs(v-b[i])>tol))throw Error(`${label}: got ${a} expected ${b}`);}
+ close('streak over puddle',actual[1],mix(baseline[1],tint,.64),2);
+ close('between streaks',actual[0],baseline[0],0);close('outside pool',actual[3],rain,0);
+ capture.reset();capture.uniforms(gl);close('dry frame after rain',render(Array(4).fill(base))[1],baseline[1],0);capture.free(gl);
+ if(gl.getError()!==gl.NO_ERROR)throw Error('WebGL error');result.textContent='PASS';
+} catch(e){result.textContent='FAIL '+e;}
+</script>

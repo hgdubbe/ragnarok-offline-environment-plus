@@ -1,0 +1,57 @@
+<!doctype html><canvas width="80" height="32"></canvas><pre id="result">pending</pre><script type="module">
+import {createScenerySnow,grassSnowGLSL} from '../client/weather/scenery-snow.js';
+try {
+ const gl=document.querySelector('canvas').getContext('webgl2',{antialias:false});
+ const matrix=new Float32Array([1,0,0,0,0,0,-1,0,0,1,0,0,0,0,0,1]);
+ const identity=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+ function createProgram(v,f){const p=gl.createProgram();for(const [t,src] of [[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const s=gl.createShader(t);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(p,s);}gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));p.uniform={};p.attribute={};for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++){const n=gl.getActiveUniform(p,i).name;p.uniform[n]=gl.getUniformLocation(p,n);}for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_ATTRIBUTES);i++){const n=gl.getActiveAttrib(p,i).name;p.attribute[n]=gl.getAttribLocation(p,n);}return p;}
+ const buf=gl.createBuffer();const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,2,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([32,94,35,255,32,94,35,0]));gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+ const verts=[];function quad(x1,x2,tree){for(const [u,v] of [[0,0],[1,0],[0,1],[0,1],[1,0],[1,1]])verts.push(x1+u*(x2-x1),tree?-.3+.4*v:0,-1+2*v,tree?u:.25,v);}quad(-.5,0,true);quad(0,1,false);
+ gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.STATIC_DRAW);
+ function drawModelsDepth(p){gl.bindBuffer(gl.ARRAY_BUFFER,buf);for(const [name,n,offset] of [['aPosition',3,0],['aTextureCoord',2,12]]){const i=p.attribute[name];gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,20,offset);}gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.drawArrays(gl.TRIANGLES,0,verts.length/5);}
+ const dry=createProgram(`#version 300 es
+in vec3 aPosition;in vec2 aTextureCoord;out vec2 uv;uniform mat4 m;void main(){uv=aTextureCoord;gl_Position=m*vec4(aPosition,1.);}`,`#version 300 es
+precision highp float;in vec2 uv;uniform sampler2D t;out vec4 c;void main(){c=texture(t,uv);if(c.a<.5)discard;}`);
+ const grass=createProgram(`#version 300 es
+out float h;void main(){vec2 uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);h=uv.y;gl_Position=vec4(uv*2.-1.,0.,1.);}`,`#version 300 es
+precision highp float;uniform float amount;in float h;out vec4 c;`+grassSnowGLSL+`void main(){c=vec4(snowOnGrass(vec3(.12,.38,.16),h,.5,amount),1.);}`);
+ const scenery=createScenerySnow();const ctx={gl,createProgram,drawModelsDepth,projection:identity,modelView:matrix};
+ function frame(amount){gl.viewport(0,0,80,32);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.depthFunc(gl.LEQUAL);gl.clearColor(.12,.16,.17,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(dry);gl.uniformMatrix4fv(dry.uniform.m,false,matrix);drawModelsDepth(dry);
+ gl.enable(gl.SCISSOR_TEST);gl.scissor(60,0,10,32);gl.clearDepth(.2);gl.clearColor(.65,.28,.18,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.clearDepth(1);gl.disable(gl.SCISSOR_TEST); // depth-writing actor in front of prop
+ scenery.draw(ctx,amount);
+ gl.viewport(0,0,20,32);gl.useProgram(grass);gl.uniform1f(grass.uniform.amount,amount);gl.drawArrays(gl.TRIANGLES,0,3);
+ gl.enable(gl.SCISSOR_TEST);gl.scissor(70,0,10,32);gl.clearColor(.2,.4,.7,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.disable(gl.SCISSOR_TEST); // opaque water rendered later
+ const pixels=new Uint8Array(80*32*4);gl.readPixels(0,0,80,32,gl.RGBA,gl.UNSIGNED_BYTE,pixels);if(gl.getError())throw Error('GL error');return pixels;}
+ const dryFrame=frame(0),winter=frame(.95),melting=frame(.35),clear=frame(0);
+ // The opaque half of the crown must retain leaves, a broken dark contact,
+ // a legible midtone and broad lit interiors, not simply turn pale green.
+ const tones={leaf:0,contact:0,belly:0,light:0};
+ for(let y=0;y<32;y++)for(let x=20;x<40;x++){
+   const i=(80*y+x)*4;
+   if(x>=30){for(let c=0;c<4;c++)if(winter[i+c]!==dryFrame[i+c])throw Error('RGBA cutout leak');continue;}
+   const r=winter[i];if(r===dryFrame[i])tones.leaf++;else if(r<dryFrame[i])tones.contact++;else if(r>85&&r<165)tones.belly++;else if(r>175)tones.light++;
+ }
+ if(Object.values(tones).some(n=>n<3))throw Error('missing crown tones '+JSON.stringify(tones));
+ result.dataset.tones=JSON.stringify(tones);const totals=[0,0,0,0,0],melt=[0,0,0,0,0];for(let y=0;y<32;y++)for(let x=0;x<80;x++){const i=4*(80*y+x),group=x<20?0:x<40?1:x<60?2:x<70?3:4;totals[group]+=winter[i]-dryFrame[i];melt[group]+=melting[i]-dryFrame[i];if(clear[i]!==dryFrame[i]||(x>=30&&x<40&&winter[i]!==dryFrame[i]))throw Error('residue/cutout leak');}for(let i=0;i<3;i++)if(!(totals[i]>melt[i]&&melt[i]>0))throw Error('missing snow/melt '+i+' '+[totals,melt]);if(totals[3]||totals[4])throw Error('actor/water');
+ // Native-size diagnostic crop, not a capture of a game map. Draw the same
+ // replay on a 128px foliage card with enclosed, alpha-tested windows.
+ const size=128,card=new Uint8Array(size*size*4);
+ for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+   const X=(x-64)/59,Y=(y-64)/54,a=Math.atan2(Y,X),i=4*(y*size+x);
+   const outer=Math.hypot(X,Y)<.94+.08*Math.sin(7*a)+.05*Math.cos(11*a);
+   const hole=Math.hypot(X+.35,Y-.13)<.14||Math.hypot(X-.24,Y+.28)<.19;
+   card.set([35,87+14*Math.sin(x*.23+y*.09),42,outer&&!hole?255:0],i);
+ }
+ gl.canvas.width=gl.canvas.height=size; gl.viewport(0,0,size,size);
+ gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,size,size,0,gl.RGBA,gl.UNSIGNED_BYTE,card);
+ verts.length=0;quad(-1,1,true);gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([...verts,...verts]),gl.STATIC_DRAW);
+ const strip=document.createElement('canvas');strip.width=2*size;strip.height=size;document.body.prepend(strip);
+ let baseline,empty=0;for(const amount of [0,.95]){
+   gl.clearColor(.39,.31,.22,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(dry);drawModelsDepth(dry);scenery.draw(ctx,amount);
+   const pixels=new Uint8Array(card.length);gl.readPixels(0,0,size,size,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+   if(!amount)baseline=pixels;else for(let i=0;i<card.length;i+=4)if(!card[i+3]){empty++;for(let c=0;c<4;c++)if(baseline[i+c]!==pixels[i+c])throw Error('window changed at '+i);}
+   strip.getContext('2d').drawImage(gl.canvas,amount?size:0,0);
+ }
+ if(!empty||gl.getError())throw Error('crown crop failed');result.dataset.empty=empty;gl.canvas.hidden=true;
+ scenery.free(gl);result.dataset.counts=JSON.stringify({redDelta:totals,melt});result.textContent='PASS';
+}catch(e){result.textContent=e.stack;}</script>

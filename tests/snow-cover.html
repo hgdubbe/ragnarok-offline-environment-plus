@@ -1,0 +1,52 @@
+<!doctype html><canvas width="128" height="64"></canvas><pre id="result">pending</pre><script type="module">
+import {GROUND_FRAGMENT} from '../client/weather/snow-cover.js';
+try {
+ const gl=document.querySelector('canvas').getContext('webgl2',{antialias:false});const p=gl.createProgram();
+ function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,'#version 300 es\n'+src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(p,s);}
+ shader(gl.VERTEX_SHADER,'out vec2 vUv;void main(){vUv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(2.*vUv-1.,0.,1.);}');
+ shader(gl.FRAGMENT_SHADER,'precision highp float;in vec2 vUv;out vec4 fragColor;uniform sampler2D uTexture,uDepth;uniform bool uHasDepth;uniform float uNear,uFar;\n'+GROUND_FRAGMENT);
+ gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));gl.useProgram(p);
+ const loc=n=>gl.getUniformLocation(p,n);
+ function tex(unit,name,w,h,sample){const bytes=new Uint8Array(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++)bytes.set(sample(x,y),4*(x+y*w));gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,bytes);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.uniform1i(loc(name),unit);}
+ tex(0,'uTexture',1,1,()=>[72,64,50,255]);tex(1,'uPoolSceneDepth',128,64,x=>[x<16?64:128,0,0,255]);tex(6,'uPoolFloor',128,64,()=>[128,0,0,255]);tex(7,'uGvGround',16,8,x=>[0,x>=14?255:0,255,255]);
+ gl.uniform1i(loc('uHasDepth'),1);gl.uniform2f(loc('uGvMapSize'),16,8);gl.uniform3f(loc('uGvSky'),.5,.5,.5);
+ gl.uniformMatrix4fv(loc('uPoolClipToWorld'),false,[8,0,0,0,0,0,4,0,0,1,0,0,8,-1/255,4,1]);
+ function render(snow,count){gl.uniform1f(loc('uGvSnow'),snow);gl.uniform1i(loc('uTrackCount'),count);gl.uniform4f(loc('uTracks[0]'),8,4,0,1);gl.drawArrays(gl.TRIANGLES,0,3);const out=new Uint8Array(128*64*4);gl.readPixels(0,0,128,64,gl.RGBA,gl.UNSIGNED_BYTE,out);return out;}
+ const light=render(.23,0),heavy=render(.97,0),trail=render(.97,1);let dust=0,blanket=0,compressed=0;
+ for(let y=0;y<64;y++)for(let x=0;x<128;x++){let i=4*(y*128+x);if(x<16||x>=112){if(heavy[i]!==72)throw Error('painted occluder/water');continue;}dust+=light[i]>77;blanket+=heavy[i]>95;if(trail[i]+10<heavy[i]){compressed++;if(Math.abs(x-64)>4||Math.abs(y-32)>3)throw Error('unanchored print');}}
+ if(!(dust>8&&blanket>4000&&blanket>dust&&compressed>=2))throw Error(JSON.stringify({dust,blanket,compressed}));
+ // Use the half-covered frame as a contour map. At high accumulation the
+ // same shoulders sit *inside* the blanket. Compare their opposite faces at
+ // matching coverage, not just the brightest and darkest pixels in the scene.
+ const contour=render(.50,0),faces=[[],[]];
+ const red=(frame,x,y)=>frame[4*(128*y+x)];
+ for(let y=4;y<60;y++)for(let x=20;x<106;x++){
+   const level=red(contour,x,y);if(level<89||level>104)continue;
+   const rise=red(contour,x-2,y-2)-red(contour,x+2,y+2);
+   if(Math.abs(rise)>15)faces[+(rise>0)].push(red(heavy,x,y));
+ }
+ const mean=a=>a.reduce((s,v)=>s+v,0)/a.length;
+ const faceContrast=+(mean(faces[0])-mean(faces[1])).toFixed(1);
+ if(faces.some(a=>a.length<10)||!(faceContrast>12))throw Error('blanket lit minus lee face: '+faceContrast+'; samples '+faces.map(a=>a.length));
+ // A folded GND tile: one triangle is flat, its neighbor rises steeply.
+ // Render actual packed map data, and reconstruct both from exact floor depths.
+ const {buildGround}=await import('../client/weather/snow-cover.js');
+ const map={width:8,height:4,cellHeights:new Float32Array(8*4*4),cellTexture:new Int32Array(32)};
+ function uploadMap(){gl.activeTexture(gl.TEXTURE7);buildGround(gl,map);}
+ function depths(sample){const data=new Float32Array(128*64);for(let y=0;y<64;y++)for(let x=0;x<128;x++)data[y*128+x]=sample(x,y);for(const unit of [1,6]){gl.activeTexture(gl.TEXTURE0+unit);gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,128,64,0,gl.RED,gl.FLOAT,data);}}
+ map.cellHeights[4*(2*8+3)+1]=3;
+ uploadMap();depths((x,y)=>.5+.125*3*Math.max(0,((x+.5)/8-6)/2-((y+.5)/8-4)/2)*(x>=48&&x<64&&y>=32&&y<48));
+ gl.uniformMatrix4fv(loc('uPoolClipToWorld'),false,[8,0,0,0,0,0,4,0,0,4,0,0,8,0,4,1]);
+ const fold=render(.97,0);let seam=0;
+ for(let k=3;k<13;k++){const a=4*((32+k)*128+48+k);seam=Math.max(seam,Math.abs(fold[a-4]-fold[a+4]));if(fold[a+4]<95)throw Error('bare slope beside snowy triangle');}
+ if(seam>28)throw Error('straight slope seam: '+seam);
+ // Front elevation of a real two-unit GND height step on z=4. The right
+ // half has no step, despite having exactly the same visible vertical normal.
+ map.cellHeights.fill(0);for(let z=2;z<4;z++)for(let x=0;x<4;x++)map.cellHeights.fill(2,4*(8*z+x),4*(8*z+x+1));
+ uploadMap();depths(()=>.5);gl.uniformMatrix4fv(loc('uPoolClipToWorld'),false,[8,0,0,0,0,1,0,0,0,0,1,0,8,1,4,1]);
+ const wall=render(.97,0),lengths=[];
+ for(let x=8;x<120;x++){let length=0;for(let y=0;y<64;y++){const red=wall[4*(y*128+x)];if((x>=64||y>=24)&&red!==72)throw Error('painted bare wall');if(red>86)length++;}if(x<60)lengths.push(length);}
+ const shortest=Math.min(...lengths),longest=Math.max(...lengths);if(!(shortest>0&&longest>=shortest+3))throw Error('missing or uniform ledge lip: '+[shortest,longest]);
+ document.querySelector('pre').textContent='PASS';document.body.dataset.counts=JSON.stringify({dust,blanket,compressed,faceContrast,seam,shortest,longest});
+} catch(e){document.querySelector('pre').textContent=String(e);}
+</script>
