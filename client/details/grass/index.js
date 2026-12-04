@@ -1,5 +1,5 @@
 import { grassHook, GRASS_TEXTURES } from './grass.js';
-export default function init(initial, api, style = 'clean') {
+export default function init(initial, api, style = 'auto') {
     let hook, remove;
     const updateDensity = value => {
         const density = value / 100;
@@ -9,7 +9,7 @@ export default function init(initial, api, style = 'clean') {
         } else if (hook) {
             hook.setDensity(density);
         } else {
-            hook = grassHook({ density, style, textures: GRASS_TEXTURES, wind: 0.3 });
+            hook = grassHook({ density, style, positions: () => api.actors?.positions?.() ?? [], textures: GRASS_TEXTURES, wind: 0.3 });
             remove = api.graphics.hook(hook);
         }
     };

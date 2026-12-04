@@ -24,6 +24,7 @@ export function readEffects(parameters, saved) {
     return { base, values };
 }
 
+import {styles} from './grass/archetypes.js';
 export function addEffectsControls(panel, waterPanel, resetRubble, base, values, update, save, grassStyle, saveGrassStyle) {
     const rows = fields => fields.map(([key, label, , max]) => `
         <div class="effect-row">
@@ -46,8 +47,8 @@ export function addEffectsControls(panel, waterPanel, resetRubble, base, values,
         <div class="effect-row">
             <label for="details-plus-grass-style">Grass style</label>
             <select id="details-plus-grass-style">
-                <option value="clean">Clean</option>
-                <option value="wild">Wild</option>
+                <option value="auto">Auto by map</option>
+                                ${Object.entries(styles).map(([id,s])=>`<option value="${id}">${s.label}</option>`).join('')}
             </select>
         </div>
         <button type="button">Reset grass &amp; terrain</button><p role="status"></p>
@@ -97,8 +98,8 @@ export function addEffectsControls(panel, waterPanel, resetRubble, base, values,
             try {
                 if (section === panel) {
                     resetRubble();
-                    select.value = 'clean';
-                    saveGrassStyle('clean');
+                    select.value = 'auto';
+                                        saveGrassStyle('auto');
                 }
                 save();
                 status.textContent = '';

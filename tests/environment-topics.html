@@ -33,7 +33,7 @@ try {
     change('details-plus-grass-style','wild');change('rubble-density',398);
     reset(water);check(data.get('details:effects').values.grass_density===11 && data.get('details:effects').values.reflection===80,'water reset isolation');
     change('details-plus-reflection',12);reset(grass);
-    check(data.get('details:effects').values.reflection===12 && data.get('details:effects').values.grass_density===50 && data.get('details:grass_style')==='clean' && data.get('details:density').value===65,'terrain reset isolation');
+    check(data.get('details:effects').values.reflection===12 && data.get('details:effects').values.grass_density===50 && data.get('details:grass_style')==='auto' && data.get('details:density').value===65,'terrain reset isolation');
     change('weather-rain_splash_size',240);change('weather-density',23);reset(sound);
     check(data.get('weather:weather').rain_splash_size===240 && data.get('weather:weather').density===23 && data.get('weather:weather').thunder===58,'sound reset isolation');
     preview.selectedIndex=1;preview.dispatchEvent(new Event('change'));reset(panel(tabs[1]));
